@@ -99,6 +99,7 @@ impl Body for Multipart<'_> {
     }
 
     fn write<W: Write>(&mut self, mut writer: W) -> IoResult<()> {
+        self.data.rewind()?;
         copy(&mut self.data, &mut writer)?;
         Ok(())
     }
@@ -112,4 +113,20 @@ impl fmt::Debug for Multipart<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Multipart").finish()
     }
+}
+
+#[test]
+fn test_multipart_can_be_written_again() {
+    let mut form = MultipartBuilder::new()
+        .with_text("a", "1")
+        .with_file(MultipartFile::new("b", b"22"))
+        .with_file(MultipartFile::new("c", b"333"))
+        .build()
+        .unwrap();
+    let mut first = Vec::new();
+    form.write(&mut first).unwrap();
+    let mut second = Vec::new();
+    form.write(&mut second).unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("333"));
+    assert_eq!(first, second);
 }

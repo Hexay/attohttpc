@@ -168,7 +168,7 @@ impl<'n, 'd> Multipart<'n, 'd> {
     pub fn add_stream<N, R, F>(&mut self, name: N, stream: R, filename: Option<F>, mime: Option<Mime>) -> &mut Self
     where
         N: Into<Cow<'n, str>>,
-        R: Read + 'd,
+        R: ReadSeek + 'd,
         F: Into<Cow<'n, str>>,
     {
         self.fields.push(Field {
@@ -236,7 +236,7 @@ impl fmt::Debug for Data<'_, '_> {
 struct Stream<'n, 'd> {
     filename: Option<Cow<'n, str>>,
     content_type: Mime,
-    stream: Box<dyn Read + 'd>,
+    stream: Box<dyn ReadSeek + 'd>,
 }
 
 /// The result of [`Multipart::prepare()`](struct.Multipart.html#method.prepare).
@@ -251,6 +251,7 @@ struct Stream<'n, 'd> {
 pub struct PreparedFields<'d> {
     text_data: Cursor<Vec<u8>>,
     streams: Vec<PreparedField<'d>>,
+    finished_streams: Vec<PreparedField<'d>>,
     end_boundary: Cursor<String>,
     content_len: Option<u64>,
 }
@@ -308,6 +309,7 @@ impl<'d> PreparedFields<'d> {
         Ok(PreparedFields {
             text_data: Cursor::new(text_data),
             streams,
+            finished_streams: Vec::new(),
             end_boundary: Cursor::new(boundary),
             content_len: if use_len { Some(content_len) } else { None },
         })
@@ -328,6 +330,20 @@ impl<'d> PreparedFields<'d> {
     }
 }
 
+impl PreparedFields<'_> {
+    /// Goes back to the start, so that everything can be read again.
+    pub fn rewind(&mut self) -> io::Result<()> {
+        self.text_data.set_position(0);
+        self.end_boundary.set_position(0);
+        self.streams.extend(self.finished_streams.drain(..).rev());
+        for field in &mut self.streams {
+            field.header.set_position(0);
+            field.stream.seek(io::SeekFrom::Start(0))?;
+        }
+        Ok(())
+    }
+}
+
 impl Read for PreparedFields<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
@@ -344,7 +360,10 @@ impl Read for PreparedFields<'_> {
                 self.text_data.read(buf)?
             } else if let Some(mut field) = self.streams.pop() {
                 match field.read(buf) {
-                    Ok(0) => continue,
+                    Ok(0) => {
+                        self.finished_streams.push(field);
+                        continue;
+                    }
                     res => {
                         self.streams.push(field);
                         res
@@ -359,9 +378,13 @@ impl Read for PreparedFields<'_> {
     }
 }
 
+pub trait ReadSeek: Read + Seek {}
+
+impl<T: Read + Seek> ReadSeek for T {}
+
 struct PreparedField<'d> {
     header: Cursor<Vec<u8>>,
-    stream: Box<dyn Read + 'd>,
+    stream: Box<dyn ReadSeek + 'd>,
 }
 
 impl<'d> PreparedField<'d> {
@@ -383,7 +406,7 @@ impl<'d> PreparedField<'d> {
         boundary: &str,
         content_type: &Mime,
         filename: Option<&str>,
-        stream: Box<dyn Read + 'd>,
+        stream: Box<dyn ReadSeek + 'd>,
     ) -> Self {
         let mut header = Vec::new();
 
