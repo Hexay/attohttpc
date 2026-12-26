@@ -47,6 +47,16 @@ where
         }
         parse_chunk_size(&self.buffer)
     }
+
+    fn skip_trailers(&mut self) -> io::Result<()> {
+        let mut max_len = 64 * 1024;
+        loop {
+            max_len -= buffers::read_line(&mut self.inner, &mut self.buffer, max_len)? as u64;
+            if self.buffer.is_empty() {
+                return Ok(());
+            }
+        }
+    }
 }
 
 impl<R> BufRead for ChunkedReader<R>
@@ -69,7 +79,9 @@ where
             self.consumed = 0;
             self.remaining -= self.buffer.len();
 
-            if self.remaining == 0 && !buffers::read_line_ending(&mut self.inner)? {
+            if self.reached_eof {
+                self.skip_trailers()?;
+            } else if self.remaining == 0 && !buffers::read_line_ending(&mut self.inner)? {
                 self.buffer.clear();
                 self.reached_eof = true;
 
@@ -153,4 +165,21 @@ fn test_read_invalid_bad_terminating_chunk() {
         reader.read_to_string(&mut s).err().unwrap().kind(),
         io::ErrorKind::UnexpectedEof
     );
+}
+
+#[test]
+fn test_read_skips_trailers() {
+    let msg = b"4\r\nwiki\r\n0\r\nX-Checksum: 1\r\nX-Time: 2\r\n\r\nnext";
+    let mut reader = ChunkedReader::new(BufReader::new(&msg[..]));
+    let mut s = String::new();
+    reader.read_to_string(&mut s).unwrap();
+    assert_eq!(s, "wiki");
+    assert_eq!(reader.inner.buffer(), b"next");
+}
+
+#[test]
+fn test_read_limits_trailers() {
+    let msg = [b"0\r\n".to_vec(), b"X-Many: 1\r\n".repeat(10_000)].concat();
+    let mut reader = ChunkedReader::new(BufReader::new(&msg[..]));
+    assert!(reader.read_to_end(&mut Vec::new()).is_err());
 }
