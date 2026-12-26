@@ -78,6 +78,12 @@ fn is_content_length(headers: &HeaderMap) -> Result<Option<u64>> {
 }
 
 impl BodyReader {
+    /// Returns true if it is known from the headers that there is no body.
+    #[cfg(feature = "flate2")]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, BodyReader::Length(r) if r.limit() == 0)
+    }
+
     pub fn new(headers: &HeaderMap, reader: BufReader<BaseStream>) -> Result<BodyReader> {
         if is_chunked(headers) {
             debug!("creating a chunked body reader");

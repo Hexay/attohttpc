@@ -5,8 +5,6 @@ use flate2::bufread::{DeflateDecoder, GzDecoder};
 use http::header::HeaderMap;
 #[cfg(feature = "flate2")]
 use http::header::{CONTENT_ENCODING, TRANSFER_ENCODING};
-#[cfg(feature = "flate2")]
-use http::Method;
 
 use crate::error::Result;
 use crate::parsing::body_reader::BodyReader;
@@ -52,8 +50,8 @@ fn have_encoding(headers: &HeaderMap, enc: &str) -> bool {
 
 impl CompressedReader {
     #[cfg(feature = "flate2")]
-    pub fn new<B>(headers: &HeaderMap, request: &PreparedRequest<B>, reader: BodyReader) -> Result<CompressedReader> {
-        if request.method() != Method::HEAD {
+    pub fn new<B>(headers: &HeaderMap, _: &PreparedRequest<B>, reader: BodyReader) -> Result<CompressedReader> {
+        if !reader.is_empty() {
             if have_encoding(headers, "gzip") {
                 debug!("creating gzip decoder");
                 return Ok(CompressedReader::Gzip(GzDecoder::new(reader)));
@@ -249,6 +247,22 @@ mod tests {
             let sock = BaseStream::mock(buf);
             let response = parse_response(sock, &req, req.url()).unwrap();
             assert_eq!(response.text().unwrap(), "", "{head:?} must have an empty body");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "flate2")]
+    fn test_empty_body_with_content_encoding() {
+        for head in [
+            "HTTP/1.1 304 Not Modified\r\n",
+            "HTTP/1.1 204 No Content\r\n",
+            "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n",
+        ] {
+            let response = format!("{head}content-encoding: gzip\r\n\r\n");
+            let req = PreparedRequest::new(Method::GET, "http://google.ca");
+            let sock = BaseStream::mock(response.into_bytes());
+            let response = parse_response(sock, &req, req.url()).unwrap();
+            assert_eq!(response.bytes().unwrap(), b"", "{head}");
         }
     }
 }
