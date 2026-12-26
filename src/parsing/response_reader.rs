@@ -24,14 +24,16 @@ use {
 #[cfg(feature = "charsets")]
 fn get_charset(headers: &HeaderMap, default_charset: Option<Charset>) -> Charset {
     if let Some(value) = headers.get(CONTENT_TYPE) {
-        let bytes = value.as_bytes();
-        if let Some(scol) = bytes.iter().position(|&b| b == b';') {
-            let rhs = trim_byte(b' ', &bytes[scol + 1..]);
-            if rhs.starts_with(b"charset=") {
-                if let Some(enc) = Encoding::for_label(&rhs[8..]) {
-                    return enc;
-                }
+        let charset = value.as_bytes().split(|&b| b == b';').skip(1).find_map(|param| {
+            let equals = param.iter().position(|&b| b == b'=')?;
+            if !trim_byte(b' ', &param[..equals]).eq_ignore_ascii_case(b"charset") {
+                return None;
             }
+            let label = trim_byte(b' ', &param[equals + 1..]);
+            Encoding::for_label(trim_byte(b'"', label))
+        });
+        if let Some(charset) = charset {
+            return charset;
         }
     }
     default_charset.unwrap_or(charsets::WINDOWS_1252)
@@ -261,6 +263,20 @@ mod tests {
             HeaderValue::from_bytes(&b"text/html; charset=utf8"[..]).unwrap(),
         );
         assert_eq!(get_charset(&headers, None), charsets::UTF_8);
+    }
+
+    #[test]
+    fn test_get_charset_parameter_forms() {
+        for value in [
+            "text/html; charset=\"utf-8\"",
+            "text/html;Charset=UTF-8",
+            "text/plain; format=flowed; charset=utf-8",
+            "text/plain; charset=utf-8; format=flowed",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static(value));
+            assert_eq!(get_charset(&headers, None), charsets::UTF_8, "{value}");
+        }
     }
 
     #[test]
