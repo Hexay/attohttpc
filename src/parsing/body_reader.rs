@@ -18,7 +18,13 @@ impl Read for BodyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             BodyReader::Chunked(r) => r.read(buf),
-            BodyReader::Length(r) => r.read(buf),
+            BodyReader::Length(r) => {
+                let missing = r.limit();
+                match r.read(buf)? {
+                    0 if missing > 0 && !buf.is_empty() => Err(io::ErrorKind::UnexpectedEof.into()),
+                    n => Ok(n),
+                }
+            }
             BodyReader::Close(r) => r.read(buf),
         }
     }
@@ -29,7 +35,13 @@ impl BufRead for BodyReader {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         match self {
             BodyReader::Chunked(r) => r.fill_buf(),
-            BodyReader::Length(r) => r.fill_buf(),
+            BodyReader::Length(r) => {
+                let missing = r.limit();
+                match r.fill_buf()? {
+                    [] if missing > 0 => Err(io::ErrorKind::UnexpectedEof.into()),
+                    buf => Ok(buf),
+                }
+            }
             BodyReader::Close(r) => r.fill_buf(),
         }
     }
@@ -154,4 +166,26 @@ fn test_is_content_length_many_err() {
 
     assert_eq!(headers.get_all("content-length").iter().count(), 2);
     assert!(is_content_length(&headers).is_err());
+}
+
+#[test]
+fn test_length_reader_incomplete_body() {
+    let mut headers = HeaderMap::new();
+    headers.insert("content-length", HeaderValue::from_static("10"));
+    let body = |data: &[u8]| {
+        let stream = BufReader::new(BaseStream::mock(data.to_vec()));
+        BodyReader::new(&headers, stream).unwrap()
+    };
+
+    let mut s = String::new();
+    body(b"0123456789").read_to_string(&mut s).unwrap();
+    assert_eq!(s, "0123456789");
+
+    let err = body(b"01234").read_to_string(&mut s).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+
+    let mut reader = body(b"01234");
+    let len = reader.fill_buf().unwrap().len();
+    reader.consume(len);
+    assert_eq!(reader.fill_buf().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
 }
